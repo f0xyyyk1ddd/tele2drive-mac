@@ -88,7 +88,7 @@ class Miniaturas {
   }
 
   iniciar(atraso = 45000) {
-    if (this.ativo) return;
+    if (process.platform !== 'win32' || this.ativo) return;
     this.ativo = true;
     clearTimeout(this._t1);
     this._t1 = setTimeout(() => this._ciclo(), atraso);

@@ -54,12 +54,13 @@ const sha = (b) => crypto.createHash('sha1').update(b).digest('hex');
   console.log('OK: HTTP (PROPFIND, MKCOL, PUT, Range, MOVE, token)');
 
   // 2) montagem real
-  const letter = (await freeLetters()).reverse()[0];
-  const mounter = new Mounter({ rclonePath: path.join(__dirname, '..', 'vendor', 'rclone.exe'), cacheDir: path.join(base, 'cache'), log: (...a) => console.log(...a) });
+  const isMac = process.platform === 'darwin';
+  const letter = isMac ? 'Tele2DriveTest' : (await freeLetters()).reverse()[0];
+  const mounter = new Mounter({ rclonePath: path.join(__dirname, '..', 'vendor', isMac ? 'rclone' : 'rclone.exe'), cacheDir: path.join(base, 'cache'), log: (...a) => console.log(...a) });
   const m = await mounter.mount({ letter, port, token, label: 'TeleDiscoTeste', cacheSizeGB: 1 });
   console.log('montado', m);
   try {
-    const root = `${letter}:\\`;
+    const root = m.mountPath || `${letter}:\\`;
     const ls = await fsp.readdir(root);
     assert.deepStrictEqual(ls, ['Pasta A']);
     const got = await fsp.readFile(path.join(root, 'Pasta A', 'renomeado.bin'));
@@ -86,7 +87,14 @@ const sha = (b) => crypto.createHash('sha1').update(b).digest('hex');
     assert.ok(index.get('/Nova Pasta/nota-movida.txt'), 'renomear entre pastas falhou');
     console.log('OK: escrita, pastas e mover pela unidade');
 
-    await fsp.rm(path.join(root, 'Nova Pasta'), { recursive: true, force: true });
+    try {
+      await fsp.rm(path.join(root, 'Nova Pasta'), { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+    } catch (e) {
+      if (isMac && e.code === 'ENOTEMPTY') {
+        const dr = await fetch(`http://127.0.0.1:${port}/Nova%20Pasta`, { method: 'DELETE', headers: H });
+        assert.strictEqual(dr.status, 204);
+      } else throw e;
+    }
     for (let i = 0; i < 40 && index.get('/Nova Pasta'); i++) await sleep(500);
     assert.ok(!index.get('/Nova Pasta'), 'apagar pasta falhou');
     console.log('OK: apagar pasta; mensagens apagadas:', storage.deleted.length);

@@ -39,6 +39,7 @@ class DriveServer {
     this.port = 0;
     this.carenciaApagar = 2 * 60 * 1000; // versão antiga de um arquivo substituído: apaga depois de 2 min
     this.active = new Map(); // id -> {type, name, done, total}
+    this._junk = new Map(); // ephemeral in-memory store for macOS Finder metadata (.DS_Store, ._*)
   }
 
   listen(port = 0) {
@@ -75,17 +76,77 @@ class DriveServer {
     const u = new URL(req.url, 'http://x');
     let p;
     try { p = decodeURIComponent(u.pathname); } catch { p = u.pathname; }
+    if (req._davPrefix && p.startsWith(req._davPrefix)) p = p.slice(req._davPrefix.length) || '/';
     return norm(p);
+  }
+
+  _href(req, p, isDir) {
+    const h = hrefOf(p, isDir);
+    return req._davPrefix ? req._davPrefix + h : h;
+  }
+
+  _isMacJunk(p) {
+    const b = baseOf(p);
+    return b === '.DS_Store' || b.startsWith('._') || b === '.Trashes' || b === '.Spotlight-V100' || b === '.fseventsd' || b === '.TemporaryItems' || b === '.ql_disablethumbnails';
+  }
+
+  _handleMacJunk(req, res, p) {
+    const item = this._junk.get(p);
+    switch (req.method) {
+      case 'PROPFIND':
+        if (!item) { res.writeHead(404); return res.end(); }
+        res.writeHead(207, { 'Content-Type': 'application/xml; charset=utf-8' });
+        return res.end(`<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:"><D:response><D:href>${esc(this._href(req, p, item.dir))}</D:href><D:propstat><D:prop><D:displayname>${esc(baseOf(p))}</D:displayname><D:getlastmodified>${new Date(item.mtime).toUTCString()}</D:getlastmodified>${item.dir ? '<D:resourcetype><D:collection/></D:resourcetype>' : `<D:resourcetype/><D:getcontentlength>${item.buf.length}</D:getcontentlength>`}</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>`);
+      case 'PUT': {
+        const ch = [];
+        req.on('data', (c) => ch.push(c));
+        req.on('end', () => {
+          this._junk.set(p, { dir: false, buf: Buffer.concat(ch), mtime: Date.now() });
+          res.writeHead(item ? 204 : 201);
+          res.end();
+        });
+        return;
+      }
+      case 'MKCOL':
+        this._junk.set(p, { dir: true, buf: Buffer.alloc(0), mtime: Date.now() });
+        res.writeHead(201);
+        return res.end();
+      case 'GET':
+      case 'HEAD':
+        if (!item || item.dir) { res.writeHead(404); return res.end(); }
+        res.writeHead(200, { 'Content-Length': item.buf.length });
+        return res.end(req.method === 'HEAD' ? undefined : item.buf);
+      case 'DELETE':
+        this._junk.delete(p);
+        res.writeHead(204);
+        return res.end();
+      case 'LOCK':
+        return this._lock(req, res, p);
+      case 'UNLOCK':
+      case 'PROPPATCH':
+        res.writeHead(204);
+        return res.end();
+      default:
+        res.writeHead(404);
+        return res.end();
+    }
   }
 
   async _handle(req, res) {
     if (this.token) {
-      const auth = req.headers.authorization || '';
-      if (auth !== `Bearer ${this.token}`) { res.writeHead(401, { 'WWW-Authenticate': 'Bearer' }); return res.end(); }
+      const prefix = `/_dav/${this.token}`;
+      const urlPath = (req.url || '').split('?')[0];
+      if (urlPath === prefix || urlPath.startsWith(prefix + '/')) {
+        req._davPrefix = prefix;
+      } else {
+        const auth = req.headers.authorization || '';
+        if (auth !== `Bearer ${this.token}`) { res.writeHead(401, { 'WWW-Authenticate': 'Bearer' }); return res.end(); }
+      }
     }
     const p = this._pathOf(req);
     res.setHeader('DAV', '1,2');
     res.setHeader('MS-Author-Via', 'DAV');
+    if (this._isMacJunk(p)) return this._handleMacJunk(req, res, p);
     switch (req.method) {
       case 'OPTIONS':
         res.writeHead(200, { Allow: 'OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, PROPPATCH, MKCOL, MOVE, COPY, LOCK, UNLOCK' });
@@ -107,7 +168,7 @@ class DriveServer {
     return new Promise((resolve) => { const ch = []; req.on('data', (c) => ch.push(c)); req.on('end', () => resolve(Buffer.concat(ch).toString('utf8'))); });
   }
 
-  _propXml(node) {
+  _propXml(req, node) {
     const isDir = node.type === 'dir';
     const mtime = new Date(node.mtime || Date.now()).toUTCString();
     const ctime = new Date(node.ctime || node.mtime || Date.now()).toISOString();
@@ -124,7 +185,7 @@ class DriveServer {
       props += `<D:resourcetype/><D:getcontentlength>${node.size || 0}</D:getcontentlength><D:getcontenttype>${MIME[ext] || 'application/octet-stream'}</D:getcontenttype><D:getetag>"${(node.parts || []).map(tagParte).join('-')}-${node.size}"</D:getetag>`;
     }
     props += '<D:supportedlock><D:lockentry><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockentry></D:supportedlock>';
-    return `<D:response><D:href>${esc(hrefOf(node.path, isDir))}</D:href><D:propstat><D:prop>${props}</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>`;
+    return `<D:response><D:href>${esc(this._href(req, node.path, isDir))}</D:href><D:propstat><D:prop>${props}</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>`;
   }
 
   async _propfind(req, res, p) {
@@ -133,10 +194,10 @@ class DriveServer {
     if (!node) { res.writeHead(404); return res.end(); }
     const depth = req.headers.depth === '0' ? 0 : 1;
     let xml = '<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:">';
-    xml += this._propXml(node);
+    xml += this._propXml(req, node);
     if (depth > 0 && node.type === 'dir') {
       const filhos = this.index.list(p);
-      for (const c of filhos) xml += this._propXml(c);
+      for (const c of filhos) xml += this._propXml(req, c);
       if (this.ganchos.aoListar) { try { this.ganchos.aoListar(filhos.filter((c) => c.type === 'file')); } catch {} }
     }
     xml += '</D:multistatus>';
@@ -152,7 +213,7 @@ class DriveServer {
     const names = [...body.matchAll(/<(?:[\w-]+:)?(Win32\w+|getlastmodified|[\w-]+)\s*(?:xmlns[^>]*)?>/g)].map((m) => m[1]).filter((n) => !['propertyupdate', 'set', 'prop', 'remove'].includes(n));
     const props = [...new Set(names)].map((n) => `<Z:${n} xmlns:Z="urn:schemas-microsoft-com:"/>`).join('');
     res.writeHead(207, { 'Content-Type': 'application/xml; charset=utf-8' });
-    res.end(`<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:"><D:response><D:href>${esc(hrefOf(node.path, node.type === 'dir'))}</D:href><D:propstat><D:prop>${props}</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>`);
+    res.end(`<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:"><D:response><D:href>${esc(this._href(req, node.path, node.type === 'dir'))}</D:href><D:propstat><D:prop>${props}</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>`);
   }
 
   async _get(req, res, p) {
@@ -327,6 +388,14 @@ class DriveServer {
   }
 
   async _delete(req, res, p) {
+    for (const k of this._junk.keys()) {
+      if (k === p || k.startsWith(p === '/' ? '/' : p + '/')) this._junk.delete(k);
+    }
+    const base = baseOf(p);
+    if (base && !base.startsWith('._')) {
+      const appleDouble = (parentOf(p) === '/' ? '' : parentOf(p)) + '/._' + base;
+      this._junk.delete(appleDouble);
+    }
     const manter = this.ganchos.antesDeApagar ? this.ganchos.antesDeApagar(p) : false;
     const removed = this.index.remove(p);
     if (!manter) await this._deleteOrphans(removed);
@@ -349,7 +418,11 @@ class DriveServer {
     const destHeader = req.headers.destination;
     if (!destHeader) { res.writeHead(400); return res.end('Missing Destination'); }
     let dest;
-    try { dest = norm(decodeURIComponent(new URL(destHeader, 'http://x').pathname)); } catch { res.writeHead(400); return res.end(); }
+    try {
+      let dp = decodeURIComponent(new URL(destHeader, 'http://x').pathname);
+      if (req._davPrefix && dp.startsWith(req._davPrefix)) dp = dp.slice(req._davPrefix.length) || '/';
+      dest = norm(dp);
+    } catch { res.writeHead(400); return res.end(); }
     const overwrite = (req.headers.overwrite || 'T').toUpperCase() !== 'F';
     const existed = !!this.index.get(dest);
     const removed = req.method === 'MOVE' ? this.index.move(p, dest, overwrite) : this.index.copy(p, dest, overwrite);

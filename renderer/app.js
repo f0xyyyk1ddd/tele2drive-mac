@@ -82,26 +82,29 @@ function render(s) {
 
   // drive panel
   const m = s.mounted;
+  const isMac = s.platform === 'darwin';
   $('disco').classList.toggle('montado', !!m);
-  $('discoTitulo').textContent = m ? `Tele2Drive (${m.letter}:)` : 'Tele2Drive';
-  $('discoSub').textContent = m ? 'Mounted — open it in File Explorer like a normal drive' : (logado ? 'Ready to mount' : 'Disconnected');
+  $('discoTitulo').textContent = m ? (isMac ? `Tele2Drive (${m.letter})` : `Tele2Drive (${m.letter}:)`) : 'Tele2Drive';
+  $('discoSub').textContent = m ? (isMac ? `Mounted at ${m.mountPath || '~/Tele2Drive'} — open it in Finder` : 'Mounted — open it in File Explorer like a normal drive') : (logado ? 'Ready to mount' : 'Disconnected');
   $('discoUso').textContent = `${fmt(s.stats.bytes)} used · unlimited space`;
   $('btMontar').classList.toggle('oculto', !!m);
+  $('btAbrir').textContent = isMac ? 'Open in Finder' : 'Open in Explorer';
   $('btAbrir').classList.toggle('oculto', !m);
   $('btDesmontar').classList.toggle('oculto', !m);
   $('letra').disabled = !!m;
   const sel = $('letra');
+  if (sel.previousSibling && sel.previousSibling.nodeType === 3) sel.previousSibling.textContent = isMac ? 'Volume' : 'Letter';
   const letras = [...new Set([...(m ? [m.letter] : []), ...s.freeLetters])].sort();
   const atual = m ? m.letter : (sel.value || s.letter);
   if (sel.dataset.l !== letras.join()) {
-    sel.innerHTML = letras.map((L) => `<option value="${L}">${L}:</option>`).join('');
+    sel.innerHTML = letras.map((L) => `<option value="${L}">${isMac ? L : L + ':'}</option>`).join('');
     sel.dataset.l = letras.join();
   }
   sel.value = letras.includes(atual) ? atual : (letras.includes(s.letter) ? s.letter : letras[letras.length - 1] || '');
   $('nArq').textContent = s.stats.files.toLocaleString('en-US');
   $('nPastas').textContent = s.stats.dirs.toLocaleString('en-US');
   $('nUso').textContent = fmt(s.stats.bytes);
-  $('nModo').textContent = m ? (m.mode === 'rclone' ? 'Full' : 'Native') : '—';
+  $('nModo').textContent = m ? (m.mode === 'rclone' ? 'Full' : (isMac ? 'WebDAV' : 'Native')) : '—';
   $('avisoWinfsp').classList.toggle('oculto', s.winfsp);
   if (s.channel) $('nomeCanal').textContent = s.channel.title;
   const mi = s.miniaturas;
@@ -181,7 +184,7 @@ for (const [inp, bt] of [['tel', 'btCodigo'], ['cod', 'btEntrar'], ['senha', 'bt
 
 $('btMontar').onclick = async () => {
   toast('Mounting the drive...');
-  if (await chamar($('btMontar'), 'montar', $('letra').value)) toast('Drive mounted! Open File Explorer.');
+  if (await chamar($('btMontar'), 'montar', $('letra').value)) toast(estado && estado.platform === 'darwin' ? 'Drive mounted! Open Finder.' : 'Drive mounted! Open File Explorer.');
 };
 $('btAbrir').onclick = () => api.abrirUnidade();
 $('btOutraConta').onclick = () => { qrPedido = false; api.pararReconexao(); };

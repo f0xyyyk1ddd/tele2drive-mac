@@ -22,8 +22,15 @@ const portableDir = process.env.PORTABLE_EXECUTABLE_DIR;
 const dataDir = portableDir ? path.join(portableDir, 'Tele2Drive-dados') : path.join(app.getPath('userData'), 'dados');
 fs.mkdirSync(dataDir, { recursive: true });
 const configFile = path.join(dataDir, 'config.json');
-const rclonePath = app.isPackaged ? path.join(process.resourcesPath, 'vendor', 'rclone.exe') : path.join(__dirname, 'vendor', 'rclone.exe');
-const iconPath = path.join(__dirname, 'assets', 'icon.ico');
+const IS_MAC = process.platform === 'darwin';
+const rclonePath = IS_MAC
+  ? ([
+      app.isPackaged ? path.join(process.resourcesPath, 'vendor', 'rclone') : path.join(__dirname, 'vendor', 'rclone'),
+      '/opt/homebrew/bin/rclone',
+      '/usr/local/bin/rclone',
+    ].find((p) => fs.existsSync(p)) || '')
+  : (app.isPackaged ? path.join(process.resourcesPath, 'vendor', 'rclone.exe') : path.join(__dirname, 'vendor', 'rclone.exe'));
+const iconPath = path.join(__dirname, 'assets', IS_MAC ? 'icon.png' : 'icon.ico');
 const winfspMsi = app.isPackaged ? path.join(process.resourcesPath, 'vendor', 'winfsp.msi') : path.join(__dirname, 'vendor', 'winfsp.msi');
 
 // ---------- Config com segredos cifrados (safeStorage / DPAPI do Windows) ----------
@@ -139,7 +146,7 @@ function createWindow() {
     if (quitting) return;
     e.preventDefault();
     win.hide();
-    if (!config.trayHintShown && tray) {
+    if (!config.trayHintShown && tray && tray.displayBalloon) {
       tray.displayBalloon({ title: 'Tele2Drive', content: 'Still running here in the tray. The drive stays mounted.', iconType: 'info' });
       config.trayHintShown = true; saveConfig(config);
     }
@@ -149,10 +156,12 @@ function createWindow() {
 function updateTray(state) {
   if (!tray) return;
   const m = state && state.mounted;
-  tray.setToolTip(m ? `Tele2Drive — drive ${m.letter}: mounted` : 'Tele2Drive');
+  const target = m ? (m.mountPath || `${m.letter}:\\`) : '';
+  const label = m ? (IS_MAC ? m.letter : `${m.letter}:`) : '';
+  tray.setToolTip(m ? `Tele2Drive — ${label} mounted` : 'Tele2Drive');
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: 'Open Tele2Drive', click: () => { win.show(); win.focus(); } },
-    m ? { label: `Open drive ${m.letter}:`, click: () => shell.openPath(`${m.letter}:\\`) } : { label: 'Mount drive', enabled: state && state.status === 'conectado', click: () => doMount() },
+    m ? { label: `Open ${label}`, click: () => shell.openPath(target) } : { label: 'Mount drive', enabled: state && state.status === 'conectado', click: () => doMount() },
     m ? { label: 'Unmount', click: () => engine.unmount() } : { type: 'separator' },
     { type: 'separator' },
     { label: 'Quit', click: () => quitApp() },
@@ -203,7 +212,7 @@ async function quitApp() {
 }
 
 app.whenReady().then(async () => {
-  app.setAppUserModelId('com.dimzfrantic.tele2drive');
+  if (!IS_MAC) app.setAppUserModelId('com.dimzfrantic.tele2drive');
   config = loadConfig();
   engine = new Engine({
     dataDir, rclonePath, config,
@@ -214,7 +223,8 @@ app.whenReady().then(async () => {
   // depois de qualquer login (QR, telefone ou reconexão) monta a unidade sozinho
   engine.onLoggedIn = () => { if (config.autoMount !== false) doMount().then(() => engine.refreshLetters()).catch(() => {}); };
   createWindow();
-  tray = new Tray(nativeImage.createFromPath(iconPath));
+  const trayImg = nativeImage.createFromPath(iconPath);
+  tray = new Tray(IS_MAC ? trayImg.resize({ width: 18, height: 18 }) : trayImg);
   tray.on('click', () => { win.show(); win.focus(); });
   updateTray(engine.state());
   engine.refreshLetters();
@@ -226,6 +236,7 @@ app.whenReady().then(async () => {
   engine.refreshLetters();
 });
 
+app.on('activate', () => { if (win) { win.show(); win.focus(); } });
 app.on('second-instance', () => { if (win) { win.show(); win.focus(); } });
 app.on('before-quit', (e) => { if (!quitting) { e.preventDefault(); quitApp(); } });
 
@@ -266,7 +277,10 @@ ipcMain.handle('instalarWinfsp', wrap(async () => {
   if (engine.mounter.letter && engine.mounter.mode !== 'rclone') { const L = engine.mounter.letter; await engine.unmount(); await doMount(L); }
   return true;
 }));
-ipcMain.handle('abrirUnidade', wrap(() => { if (engine.mounter.letter) shell.openPath(`${engine.mounter.letter}:\\`); }));
+ipcMain.handle('abrirUnidade', wrap(() => {
+  const target = engine.mounter.mountPath || (engine.mounter.letter ? `${engine.mounter.letter}:\\` : null);
+  if (target) shell.openPath(target);
+}));
 ipcMain.handle('letras', wrap(() => engine.refreshLetters()));
 ipcMain.handle('backup', wrap(() => engine.backupNow()));
 ipcMain.handle('conversas', wrap(() => engine.listarConversas()));
@@ -280,7 +294,7 @@ ipcMain.handle('abrirDados', wrap(() => shell.openPath(dataDir)));
 ipcMain.handle('validarChaveApi', wrap((id, hash) => validarChave(id, hash)));
 ipcMain.handle('salvarChaveApi', wrap((id, hash) => engine.setApiKey(id, hash)));
 ipcMain.handle('limparChaveApi', wrap(() => engine.clearApiKey()));
-const LOGIN_ITEM = { path: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath, args: ['--oculto'] };
+const LOGIN_ITEM = IS_MAC ? { openAsHidden: true } : { path: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath, args: ['--oculto'] };
 ipcMain.handle('opcoes', wrap(() => ({
   autoMount: config.autoMount !== false,
   autoStart: app.getLoginItemSettings(LOGIN_ITEM).openAtLogin,
@@ -313,7 +327,8 @@ ipcMain.handle('escolherPastaCache', wrap(async () => {
   const r = await dialog.showOpenDialog(win, { title: 'Tele2Drive cache folder', properties: ['openDirectory', 'createDirectory'], defaultPath: engine._pastaCache() });
   if (r.canceled || !r.filePaths[0]) return null;
   const p = r.filePaths[0];
-  if (engine.mounter.letter && p.toUpperCase().startsWith(engine.mounter.letter + ':')) throw new Error('The cache cannot live inside the Tele2Drive drive itself.');
+  if (IS_MAC && engine.mounter.mountPath && p.startsWith(engine.mounter.mountPath)) throw new Error('The cache cannot live inside the Tele2Drive drive itself.');
+  if (!IS_MAC && engine.mounter.letter && p.toUpperCase().startsWith(engine.mounter.letter + ':')) throw new Error('The cache cannot live inside the Tele2Drive drive itself.');
   return path.join(p, 'Tele2Drive-cache');
 }));
 ipcMain.handle('cifraLigar', wrap((senha) => engine.ligarCifra(senha)));

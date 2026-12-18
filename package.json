@@ -11,6 +11,7 @@
     "test": "node test/test-envio-cifra.js && node test/test-sync.js && node test/test-pastas.js && node test/test-login-cache.js && node test/test-icones.js && node test/test-parent-folder.js && node test/test-atualizacao.js && node test/test-drive.js",
     "test:ui": "electron build/verify-login-flow.js && electron build/verify-update-banner.js",
     "dist": "npm run dist:personal && npm run dist:public",
+    "dist:mac": "electron-builder --mac dmg zip",
     "clean": "node build/limpar.js",
     "dist:personal": "node build/limpar-dist.js && electron-builder --win nsis portable && node build/limpar-dist.js && node build/limpar.js",
     "dist:public": "node build/limpar-dist.js && electron-builder --win nsis portable --config build/public.config.js && node build/limpar-dist.js && node build/limpar.js"
@@ -47,6 +48,14 @@
       "target": [
         "nsis",
         "portable"
+      ]
+    },
+    "mac": {
+      "icon": "assets/icon.png",
+      "category": "public.app-category.utilities",
+      "target": [
+        "dmg",
+        "zip"
       ]
     },
     "nsis": {

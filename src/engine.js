@@ -78,8 +78,9 @@ class Engine {
       phone: this._phone || '',
       qr: this.qr,
       channel: this.config.channel ? { title: this.config.channel.title } : null,
-      mounted: this.mounter.letter ? { letter: this.mounter.letter, mode: this.mounter.mode } : null,
-      letter: this.config.letter || 'T',
+      mounted: this.mounter.letter ? { letter: this.mounter.letter, mode: this.mounter.mode, mountPath: this.mounter.mountPath } : null,
+      letter: this.config.letter || (process.platform === 'darwin' ? 'Tele2Drive' : 'T'),
+      platform: process.platform,
       cacheSizeGB: this.config.cacheSizeGB || 10,
       modoEnvio: this.config.modoEnvio === 'cache' ? 'cache' : 'direto',
       pastaCache: this._pastaCache(),
@@ -599,17 +600,18 @@ class Engine {
     if (!this.server) throw new Error('Sign in to Telegram first.');
     if (this.mounter.letter) return this.state();
     if (letter) { this.config.letter = letter; this.saveConfig(this.config); }
-    else {
+    else if (process.platform !== 'darwin') {
       // automático: usa a letra salva (padrão T) ou a primeira livre a partir do fim
       const livres = await freeLetters();
       const pref = this.config.letter || 'T';
       if (!livres.includes(pref) && livres.length) { this.config.letter = livres.includes('T') ? 'T' : livres[livres.length - 1]; this.saveConfig(this.config); }
     }
-    const r = await this.mounter.mount({ letter: this.config.letter || 'T', port: this.server.port, token: this.token, label: 'Tele2Drive', cacheSizeGB: this.config.cacheSizeGB, comCache: this.config.modoEnvio === 'cache' });
+    const defName = process.platform === 'darwin' ? 'Tele2Drive' : 'T';
+    const r = await this.mounter.mount({ letter: this.config.letter || defName, port: this.server.port, token: this.token, label: 'Tele2Drive', cacheSizeGB: this.config.cacheSizeGB, comCache: this.config.modoEnvio === 'cache' });
     this.status = 'montado';
     if (r.mode === 'rclone' && this.config.miniaturas !== false) this.miniaturas.iniciar();
     this._limparDisco(r.mode === 'rclone' && this.config.modoEnvio === 'cache');
-    this.log(`Drive ${r.letter}: mounted (${r.mode === 'rclone' ? 'full mode' : 'native mode'}).`);
+    this.log(process.platform === 'darwin' ? `Drive mounted at ${r.mountPath} (${r.mode === 'rclone' ? 'rclone mode' : 'native WebDAV'}).` : `Drive ${r.letter}: mounted (${r.mode === 'rclone' ? 'full mode' : 'native mode'}).`);
     this._emit();
     return this.state();
   }

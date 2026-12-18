@@ -28,6 +28,11 @@ const EXE = path.join(process.env.SystemRoot || 'C:\\Windows', 'regedit.exe');
   assert.strictEqual(maxSimult, 4, 'leitura contínua (cópia) acelera para 4 em paralelo');
   console.log('OK: ler o começo baixa 1-2 pedaços; cópia continua em 4 paralelos');
 
+  if (!fs.existsSync(EXE)) {
+    console.log('SKIP: Windows PE icon tests (not on Windows)');
+    return;
+  }
+
   // ---------- região dos ícones de um .exe de verdade ----------
   const exe = fs.readFileSync(EXE);
   const r = regiaoIconesPE(exe.subarray(0, MB));
